@@ -22,7 +22,6 @@ import {
 import { Heart, MessageCircle, Share2, SkipForward, Users, Volume2, VolumeX, X, LogIn } from 'lucide-react';
 
 // Инициализация Firebase
-// При переносе в свой проект замените содержимое объекта на свой конфиг
 const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {
   apiKey: "AIzaSyAiOYFoMIgQywLeXNYK7RuHfL3UBMabiDM",
   authDomain: "tiktogether.firebaseapp.com",
@@ -36,29 +35,37 @@ const auth = getAuth(app);
 const db = getFirestore(app);
 const appId = typeof __app_id !== 'undefined' ? __app_id : 'synctok-default-app';
 
-// Тестовые вертикальные видео
-const VIDEOS = [
-  {
-    url: "https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4",
-    author: "@nature_lover",
-    description: "Красивый вид на океан 🌊 #природа #отдых",
-  },
-  {
-    url: "https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4",
-    author: "@travel_guy",
-    description: "Побег из города 🚗💨 #путешествие #горы",
-  },
-  {
-    url: "https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerFun.mp4",
-    author: "@funny_moments",
-    description: "Немного веселья вам в ленту 😂 #юмор",
-  },
-  {
-    url: "https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerJoyrides.mp4",
-    author: "@auto_moto",
-    description: "Отличная поездка на закате 🌅 #авто",
-  }
+// Огромный пул случайных видео для симуляции бесконечного API
+const VIDEO_POOL = [
+  { url: "https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4", author: "@nature_lover", description: "Красивый вид на океан 🌊" },
+  { url: "https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4", author: "@travel_guy", description: "Побег из города 🚗💨" },
+  { url: "https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerFun.mp4", author: "@funny_moments", description: "Немного веселья вам в ленту 😂" },
+  { url: "https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerJoyrides.mp4", author: "@auto_moto", description: "Отличная поездка на закате 🌅" },
+  { url: "https://storage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4", author: "@sci_fi_geek", description: "Эпичные моменты кино 🍿" },
+  { url: "https://storage.googleapis.com/gtv-videos-bucket/sample/SubaruOutbackOnStreetAndDirt.mp4", author: "@rally_fans", description: "Дрифт по грязи! 🏎️" },
+  { url: "https://storage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4", author: "@weird_art", description: "Странная анимация 🤯" }
 ];
+
+// Функция-симулятор запроса к API TikTok. 
+// В будущем ты удалишь этот код и вставишь сюда fetch-запрос к RapidAPI TikTok
+const fetchNewVideosFromAPI = async () => {
+  // Имитируем задержку интернета
+  await new Promise(resolve => setTimeout(resolve, 800));
+  
+  // Берем 3 случайных видео из пула, чтобы лента генерировалась бесконечно
+  const newBatch = [];
+  for(let i = 0; i < 3; i++) {
+    const randomVideo = VIDEO_POOL[Math.floor(Math.random() * VIDEO_POOL.length)];
+    // Создаем уникальный ID для каждого добавления, чтобы React корректно их отображал
+    newBatch.push({
+      ...randomVideo,
+      id: Math.random().toString(36).substring(7),
+      likes: Math.floor(Math.random() * 500) + "K",
+      comments: Math.floor(Math.random() * 10) + "K"
+    });
+  }
+  return newBatch;
+};
 
 export default function App() {
   const [user, setUser] = useState(null);
@@ -66,7 +73,9 @@ export default function App() {
   const [isMuted, setIsMuted] = useState(true);
   const [loading, setLoading] = useState(true);
   const [showUsersModal, setShowUsersModal] = useState(false);
+  
   const videoRef = useRef(null);
+  const isFetchingAPI = useRef(false); // Защита от двойного скачивания
 
   // 1. Авторизация
   useEffect(() => {
@@ -106,12 +115,13 @@ export default function App() {
         const userData = { uid: user.uid, name: myName, avatar: myAvatar };
 
         if (!snap.exists()) {
+          // Если комната только создана, скачиваем первую пачку видео
+          const initialVideos = await fetchNewVideosFromAPI();
           await setDoc(roomRef, {
             videoIndex: 0,
+            playlist: initialVideos,
             skipVotes: [],
-            usersMap: {
-              [user.uid]: userData
-            }
+            usersMap: { [user.uid]: userData }
           });
         } else {
           await updateDoc(roomRef, {
@@ -146,7 +156,7 @@ export default function App() {
     };
   }, [user]);
 
-  // 3. Плавная смена видео
+  // 3. Смена видео
   useEffect(() => {
     if (videoRef.current && roomData) {
       videoRef.current.currentTime = 0;
@@ -154,7 +164,7 @@ export default function App() {
     }
   }, [roomData?.videoIndex]);
 
-  // 4. Логика голосования через скролл/свайп
+  // 4. Логика голосования и БЕСКОНЕЧНОЙ ЛЕНТЫ
   const executeVote = async (voteToAdd) => {
     if (!roomData || !user) return;
     
@@ -170,11 +180,35 @@ export default function App() {
 
     if (voteToAdd) {
       const newVotesCount = currentVotes.length + 1;
+      
       if (newVotesCount >= requiredVotes) {
-        await updateDoc(roomRef, {
-          videoIndex: (roomData.videoIndex + 1) % VIDEOS.length,
-          skipVotes: []
-        });
+        // Порог достигнут - переключаем видео
+        const nextIndex = roomData.videoIndex + 1;
+        const currentPlaylist = roomData.playlist || [];
+        
+        // Магия бесконечной ленты: если осталось всего 2 видео до конца плейлиста,
+        // скачиваем новую партию с "сервера"!
+        if (nextIndex >= currentPlaylist.length - 2 && !isFetchingAPI.current) {
+           isFetchingAPI.current = true; // Ставим блок, чтобы не скачивать дважды
+           try {
+             const newVideos = await fetchNewVideosFromAPI();
+             await updateDoc(roomRef, {
+               videoIndex: nextIndex,
+               skipVotes: [],
+               playlist: [...currentPlaylist, ...newVideos] // Добавляем новые видео в конец базы
+             });
+           } catch (e) {
+             console.error("Failed to fetch new videos", e);
+           } finally {
+             isFetchingAPI.current = false;
+           }
+        } else {
+           // Обычное переключение
+           await updateDoc(roomRef, {
+             videoIndex: nextIndex,
+             skipVotes: []
+           });
+        }
       } else {
         await updateDoc(roomRef, { skipVotes: arrayUnion(user.uid) });
       }
@@ -183,14 +217,13 @@ export default function App() {
     }
   };
 
-  // Обработчики управления (Скролл и Тач)
+  // Обработчики управления
   const scrollTimeout = useRef(null);
   const touchStartY = useRef(0);
 
   const handleWheel = (e) => {
     if (scrollTimeout.current) return;
     scrollTimeout.current = setTimeout(() => { scrollTimeout.current = null; }, 500);
-
     if (e.deltaY > 30) executeVote(true);
     else if (e.deltaY < -30) executeVote(false);
   };
@@ -206,7 +239,6 @@ export default function App() {
     const provider = new GoogleAuthProvider();
     try {
       await signInWithPopup(auth, provider);
-      setShowUsersModal(false);
     } catch (error) {
       console.error("Google login failed", error);
     }
@@ -217,18 +249,21 @@ export default function App() {
     if (videoRef.current) videoRef.current.muted = !isMuted;
   };
 
-  if (loading) {
+  if (loading || !roomData?.playlist) {
     return (
       <div className="flex h-screen w-full items-center justify-center bg-black text-white">
         <div className="animate-pulse flex flex-col items-center">
           <div className="h-12 w-12 border-4 border-t-pink-500 border-r-cyan-500 border-b-pink-500 border-l-cyan-500 rounded-full animate-spin mb-4"></div>
-          <p>Синхронизация...</p>
+          <p className="font-bold">Генерируем бесконечную ленту...</p>
         </div>
       </div>
     );
   }
 
-  const currentVideo = VIDEOS[roomData?.videoIndex || 0];
+  // Защита от выхода за пределы массива
+  const safeIndex = Math.min(roomData.videoIndex, roomData.playlist.length - 1);
+  const currentVideo = roomData.playlist[safeIndex];
+  
   const activeUsers = Object.values(roomData?.usersMap || {});
   const activeUsersCount = activeUsers.length || 1;
   const skipVotesCount = roomData?.skipVotes?.length || 0;
@@ -245,16 +280,18 @@ export default function App() {
         onTouchEnd={handleTouchEnd}
       >
         
-        <video
-          ref={videoRef}
-          src={currentVideo.url}
-          className="absolute inset-0 h-full w-full object-cover"
-          autoPlay
-          loop
-          playsInline
-          muted={isMuted}
-          onClick={toggleMute}
-        />
+        {currentVideo && (
+          <video
+            ref={videoRef}
+            src={currentVideo.url}
+            className="absolute inset-0 h-full w-full object-cover"
+            autoPlay
+            loop
+            playsInline
+            muted={isMuted}
+            onClick={toggleMute}
+          />
+        )}
 
         {/* Верхняя панель (Онлайн) */}
         <div className="absolute top-0 left-0 right-0 p-4 flex justify-between items-start z-10 bg-gradient-to-b from-black/60 to-transparent pt-6 sm:pt-4">
@@ -276,14 +313,14 @@ export default function App() {
             <div className="p-3 bg-black/20 rounded-full backdrop-blur-sm group-hover:bg-black/40 transition">
               <Heart size={28} className="text-white drop-shadow-lg" />
             </div>
-            <span className="text-white text-xs mt-1 font-semibold drop-shadow-md">1.2M</span>
+            <span className="text-white text-xs mt-1 font-semibold drop-shadow-md">{currentVideo?.likes || "1.2M"}</span>
           </button>
           
           <button className="flex flex-col items-center group">
             <div className="p-3 bg-black/20 rounded-full backdrop-blur-sm group-hover:bg-black/40 transition">
               <MessageCircle size={28} className="text-white drop-shadow-lg" />
             </div>
-            <span className="text-white text-xs mt-1 font-semibold drop-shadow-md">45K</span>
+            <span className="text-white text-xs mt-1 font-semibold drop-shadow-md">{currentVideo?.comments || "45K"}</span>
           </button>
 
           <button className="flex flex-col items-center group">
@@ -293,7 +330,7 @@ export default function App() {
             <span className="text-white text-xs mt-1 font-semibold drop-shadow-md">Share</span>
           </button>
 
-          {/* Индикатор скипа (загорается цветом при голосовании) */}
+          {/* Индикатор скипа */}
           <div className="flex flex-col items-center group mt-4">
             <div className={`p-3 rounded-full backdrop-blur-sm shadow-lg border-2 transition-all duration-300 ${
               hasVoted 
@@ -310,9 +347,9 @@ export default function App() {
 
         {/* Инфо о видео */}
         <div className="absolute bottom-0 left-0 right-0 p-4 pb-8 bg-gradient-to-t from-black/80 via-black/40 to-transparent z-0 pointer-events-none">
-          <h3 className="text-white font-bold text-lg drop-shadow-md">{currentVideo.author}</h3>
+          <h3 className="text-white font-bold text-lg drop-shadow-md">{currentVideo?.author}</h3>
           <p className="text-white text-sm mt-1 drop-shadow-md mr-16">
-            {currentVideo.description}
+            {currentVideo?.description}
           </p>
           
           {isMuted && (
@@ -334,7 +371,7 @@ export default function App() {
               </button>
             </div>
             
-            <div className="flex-1 overflow-y-auto space-y-3 pb-20">
+            <div className="flex-1 overflow-y-auto space-y-3 pb-4">
               {activeUsers.map(u => (
                 <div key={u.uid} className={`flex items-center space-x-4 p-3 rounded-2xl border ${u.uid === user?.uid ? 'border-pink-500/50 bg-pink-500/10' : 'border-white/10 bg-white/5'}`}>
                   <img src={u.avatar} alt={u.name} className="w-12 h-12 rounded-full bg-gray-800 object-cover" />
@@ -351,7 +388,7 @@ export default function App() {
               ))}
             </div>
 
-            <div className="absolute bottom-6 left-6 right-6">
+            <div className="mt-auto">
                <button 
                   onClick={handleGoogleLogin}
                   className="w-full bg-white text-black py-3 rounded-2xl font-bold flex items-center justify-center space-x-2 hover:bg-gray-200 transition shadow-lg"
